@@ -19,3 +19,7 @@ name = "Payments and Notifications do not depend on Reservations"
 type = "forbidden"
 source_modules = ["hotel_booking.payments", "hotel_booking.notifications"]
 forbidden_modules = ["hotel_booking.reservations"]
+
+
+
+# sadkml

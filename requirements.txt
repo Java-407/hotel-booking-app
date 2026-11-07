@@ -8,3 +8,6 @@ sqlalchemy==2.0.55; python_version < "3.11"
 psycopg[binary]==3.3.6
 httpx==0.28.1
 import-linter
+
+
+# fnaks

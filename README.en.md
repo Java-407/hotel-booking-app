@@ -57,3 +57,7 @@ db/init.sql          the rooms and reservations tables (one per module, no forei
 | `docs/openapi.yaml` | P07: the API contract (three operations, five error titles) |
 | `docs/api-check.md` | P07: seven requests against PostgreSQL and the restart check |
 | `docs/himoya-izohlari.md` | Explanations in Uzbek for the individual defense |
+
+
+
+fafas
