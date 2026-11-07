@@ -12,7 +12,7 @@ from hotel_booking.notifications.internal import EmailNotificationSender
 from hotel_booking.reservations import BookingService
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
-
+# written by Javohir
 R7 = Room("R7", "Standard")
 R8 = Room("R8", "Deluxe")
 SEARCH = "/rooms/availability?checkIn=2026-11-12&checkOut=2026-11-14"
