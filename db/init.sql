@@ -7,6 +7,9 @@ CREATE TABLE rooms (
     type   text NOT NULL
 );
 
+
+
+
 CREATE TABLE reservations (
     id          text PRIMARY KEY,   -- R101, R102 ...: a second R101 is refused
     guest_name  text NOT NULL,

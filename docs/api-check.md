@@ -147,3 +147,6 @@ The reservations table after the restart check:
 ```
 
 R101 was not deleted: cancelling changes its status, so the history stays (R4).
+
+
+

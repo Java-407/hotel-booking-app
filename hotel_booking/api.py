@@ -111,3 +111,6 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
         return Response(status_code=204)
 
     return app
+
+
+
