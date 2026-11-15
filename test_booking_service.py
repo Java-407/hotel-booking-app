@@ -16,7 +16,7 @@ R8 = Room("R8", "Deluxe")
 MAYA = Guest("Maya", "maya@example.com")
 OMAR = Guest("Omar", "omar@example.com")
 NORA = Guest("Nora", "nora@example.com")
-# nigga
+
 
 def nov(check_in: int, check_out: int) -> DateRange:
     return DateRange(date(2026, 11, check_in), date(2026, 11, check_out))

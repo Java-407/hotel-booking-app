@@ -59,6 +59,3 @@ db/init.sql          rooms va reservations jadvallari (har modulga bittadan, for
 | `docs/api-check.md` | P07: PostgreSQL'ga yuborilgan yettita so'rov va restart tekshiruvi |
 | `docs/himoya-izohlari.md` | Individual himoya uchun o'zbekcha izohlar |
 
-
-
-flksa
