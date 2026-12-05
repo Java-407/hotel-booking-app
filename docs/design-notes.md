@@ -198,3 +198,12 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - `BookingService` keeps its cheap pre-check and turns the store's `OverlapRejected` into `Unavailable` (HTTP 409); new tests cover two concurrent HTTP bookings and a direct overlapping `save()`.
 - Checks: 18 tests OK, `Contracts: 3 kept, 0 broken`; `--race` prints "Only one guest has R7."
 
+# P10 design notes
+
+- Measured slow sender (`HOTEL_EMAIL_SECONDS=1`): 30 bookings took 32.0 s (slowest 1.19 s) synchronously; moving delivery to `QueuedNotificationSender` dropped a single booking to 25.7 ms and a 30-booking burst to 0.5–0.6 s (`docs/queue-trace.md`).
+- Bounded the in-memory queue (`capacity=10`, `workers=1`), exposed `notificationsAccepted`, `notificationsRejected`, `notificationsCompleted`, and `notificationsQueued` via `NotificationCounts` on `GET /stats` (OpenAPI 1.2.0), and added a polite shutdown drain in `main.py`.
+- Chose a bounded queue and worker over Actor, Reactive pipeline, Fork–join, Structured concurrency, and STM, and accepted the in-memory crash loss until P17's transactional outbox (`docs/adr-004-notification-concurrency.md`).
+- Checks: 23 tests OK, `Contracts: 3 kept, 0 broken`.
+
+
+
