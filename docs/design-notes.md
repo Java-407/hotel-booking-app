@@ -153,3 +153,48 @@ changed back, all green.
 - requirements.txt: the reference pins sqlalchemy==2.1.6, which needs Python 3.11+, while the
   course allows Python 3.10. An environment marker installs SQLAlchemy 2.0.55 on Python 3.10;
   the 12 tests and all seven PostgreSQL requests were checked with both versions.
+
+# Deposits design notes
+
+## Where the rule lives
+- Rooms owns nightly_price (100.00 for R7 Standard, 150.00 for R8 Deluxe).
+- Payments owns DEPOSIT_RATE = 0.30 and deposit_amount(stay_price), rounded to cents with
+  ROUND_HALF_UP. BookingService only multiplies the price by the number of nights and asks
+  Payments; the 30% rule is not repeated in Reservations.
+
+## Order in reserve()
+Dates → overlap → build Reservation → take deposit → save → confirmation. A Declined answer
+returns BookingResult("PaymentDeclined") before store.save(): nothing is saved, no message is
+sent, and the room remains bookable. The API maps it to 402 with the same title.
+
+## Proof
+- `python -m unittest -v` → Ran 16 tests ... OK (R7 12–14 Nov takes 60.00; a declined deposit
+  saves and sends nothing; rounding and 402 are covered).
+- `lint-imports` → Contracts: 3 kept, 0 broken; `--demo` still prints the same nine lines and
+  `--race` still ends with "Double booking!".
+
+## Limitation
+The race is not fixed: check and save are still two separate steps (P09). Until P09 and the P17
+saga, a guest could be charged and still lose the room to another booking; refunds/compensation
+belong to that saga, not to this step.
+
+# P08 design notes
+
+## Cache rule
+Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{id}` always ask PostgreSQL and then raise `availability:version`.
+
+## After
+- Checks: `python -m unittest` → 20 tests OK; `lint-imports` → Contracts: 3 kept, 0 broken.
+- Measurements: 1,000 searches went from 2,000 database queries, average 7.5 ms and p95 9.6 ms to 2 database queries, average 4.3 ms and p95 5.5 ms (cache-aside, TTL 30 s); the New Year run gave 999 hits and 1 miss.
+- The stale result: after a booking the cached search still listed R7; raising the version on every successful booking and cancel made the next search list only R8.
+
+# P09 design notes
+
+- Reservation ids come from the PostgreSQL sequence `reservation_ids`, so two app instances never choose the same id; the list store keeps its own counter under a lock.
+- The race is reproducible: `tools/race_http.py` sends Maya's and Omar's HTTP requests to a running app and prints `DOUBLE BOOKED` or `CORRECT`.
+- `main.py` reads `HOTEL_SLOW_STEP` (widen the race window) and `HOTEL_PORT` (two instances on 5080 and 5081).
+- The list store refuses a second overlapping row under its lock (`OverlapRejected`); this protects one process only.
+- Measured repairs: `SELECT ... FOR UPDATE` on a guard row, an optimistic version column, and finally a PostgreSQL exclusion constraint (`btree_gist`, `reservations_no_overlap`). The constraint holds for every process and for direct psql writes.
+- `BookingService` keeps its cheap pre-check and turns the store's `OverlapRejected` into `Unavailable` (HTTP 409); new tests cover two concurrent HTTP bookings and a direct overlapping `save()`.
+- Checks: 18 tests OK, `Contracts: 3 kept, 0 broken`; `--race` prints "Only one guest has R7."
+

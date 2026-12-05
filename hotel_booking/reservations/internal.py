@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import threading
 from datetime import date
 
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
+from hotel_booking.reservations.booking import OverlapRejected
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 from hotel_booking.rooms import Room
+
+NO_OVERLAP_CONSTRAINT = "reservations_no_overlap"
 
 
 class InMemoryReservationStore:
@@ -14,6 +19,14 @@ class InMemoryReservationStore:
 
     def __init__(self) -> None:
         self._rows: list[Reservation] = []
+        self._lock = threading.Lock()
+        self._next_id = 101
+
+    def next_reservation_id(self) -> str:
+        with self._lock:
+            reservation_id = f"R{self._next_id}"
+            self._next_id += 1
+            return reservation_id
 
     def count(self) -> int:
         return len(self._rows)
@@ -22,7 +35,10 @@ class InMemoryReservationStore:
         return any(row.blocks(room, stay) for row in self._rows)
 
     def save(self, reservation: Reservation) -> None:
-        self._rows.append(reservation)
+        with self._lock:
+            if self.has_overlap(reservation.room, reservation.stay):
+                raise OverlapRejected()
+            self._rows.append(reservation)
 
     def find(self, reservation_id: str) -> Reservation | None:
         return next((row for row in self._rows if row.id == reservation_id), None)
@@ -56,6 +72,10 @@ class PostgresReservationStore:
         self._rooms = {room.number: room for room in rooms}
         self._loaded: list[tuple[ReservationRow, Reservation]] = []
 
+    def next_reservation_id(self) -> str:
+        number = self._session.scalar(text("SELECT nextval('reservation_ids')"))
+        return f"R{number}"
+
     def count(self) -> int:
         return self._session.scalar(select(func.count()).select_from(ReservationRow))
 
@@ -66,8 +86,14 @@ class PostgresReservationStore:
         row = ReservationRow(id=reservation.id, guest_name=reservation.guest.name, guest_email=reservation.guest.email,
                              room=reservation.room.number, check_in=reservation.stay.check_in,
                              check_out=reservation.stay.check_out, status=reservation.status.value)
-        self._session.add(row)
-        self._session.flush()  # INSERT now: a second R101 is refused here
+        try:
+            with self._session.begin_nested():
+                self._session.add(row)
+                self._session.flush()
+        except IntegrityError as error:
+            if NO_OVERLAP_CONSTRAINT in str(error.orig):
+                raise OverlapRejected() from error
+            raise
 
     def find(self, reservation_id: str) -> Reservation | None:
         row = self._session.get(ReservationRow, reservation_id)

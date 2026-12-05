@@ -6,6 +6,7 @@ which store the endpoints use, through unit_of_work.
 from __future__ import annotations
 
 import re
+import threading
 from contextlib import AbstractContextManager
 from datetime import date
 from pathlib import Path
@@ -15,7 +16,9 @@ from fastapi import Body, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
-from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
+from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.reservations import (BookingResult, BookingService, DateRange, Guest, Reservation,
+                                        ReservationStore)
 from hotel_booking.rooms import Room
 
 # One request's work: "with unit_of_work() as service:" gives the endpoint a BookingService,
@@ -25,6 +28,53 @@ UnitOfWork = Callable[[], AbstractContextManager[BookingService]]
 FIELDS = ("guestName", "guestEmail", "room", "checkIn", "checkOut")
 BODY_DETAIL = "The body must be JSON with guestName, guestEmail, room, checkIn and checkOut."
 DATE_DETAIL = "checkIn and checkOut must be dates such as 2026-11-12."
+
+
+class Stats:
+    """Thread-safe counters for GET /stats: searches and what the search cost."""
+
+    def __init__(self) -> None:
+        self._counts = {"searches": 0, "databaseQueries": 0, "cacheHits": 0, "cacheMisses": 0}
+        self._lock = threading.Lock()
+
+    def add(self, name: str) -> None:
+        with self._lock:
+            self._counts[name] = self._counts.get(name, 0) + 1
+
+    def as_dict(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._counts)
+
+
+class CountingReservationStore:
+    """Wraps a ReservationStore and counts the calls that reach the database."""
+
+    def __init__(self, store: ReservationStore, stats: Stats) -> None:
+        self._store = store
+        self._stats = stats
+
+    def next_reservation_id(self) -> str:
+        return self._store.next_reservation_id()
+
+    def count(self) -> int:
+        self._stats.add("databaseQueries")
+        return self._store.count()
+
+    def has_overlap(self, room: Room, stay: DateRange) -> bool:
+        self._stats.add("databaseQueries")
+        return self._store.has_overlap(room, stay)
+
+    def save(self, reservation: Reservation) -> None:
+        self._stats.add("databaseQueries")
+        self._store.save(reservation)
+
+    def find(self, reservation_id: str) -> Reservation | None:
+        self._stats.add("databaseQueries")
+        return self._store.find(reservation_id)
+
+    def count_confirmed(self, room: Room, stay: DateRange) -> int:
+        self._stats.add("databaseQueries")
+        return self._store.count_confirmed(room, stay)
 
 
 def problem(status: int, title: str, detail: str) -> JSONResponse:
@@ -48,12 +98,14 @@ def to_http(result: BookingResult) -> JSONResponse:
     if result.outcome == "Accepted":
         return JSONResponse({"id": result.reservation_id, "status": "Confirmed",
                              "notificationFailed": result.notification_failed}, 201)
+    if result.outcome == "PaymentDeclined":
+        return problem(402, "PaymentDeclined", "The deposit was declined; nothing was booked.")
     if result.outcome == "Unavailable":
         return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")
 
 
-def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
+def create_app(rooms: list[Room], unit_of_work: UnitOfWork, stats: Stats, cache: AvailabilityCache) -> FastAPI:
     # docs/openapi.yaml is the contract, so FastAPI must not publish one of its own.
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
 
@@ -64,6 +116,10 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
     @app.get("/openapi.yaml")
     def contract() -> Response:
         return Response(Path("docs/openapi.yaml").read_text(encoding="utf-8"), media_type="application/yaml")
+
+    @app.get("/stats")
+    def get_stats() -> dict[str, int]:
+        return stats.as_dict()
 
     @app.get("/rooms/availability")
     def find_free_rooms(checkIn: str = "", checkOut: str = "", limit: str = "20", after: str = "") -> JSONResponse:
@@ -76,8 +132,18 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
         if not re.fullmatch(r"[0-9]{1,3}", limit) or not 1 <= int(limit) <= 100:
             return problem(400, "InvalidRequest", "limit must be a whole number from 1 to 100.")
 
-        with unit_of_work() as service:
-            free = service.find_free_rooms(stay)
+        stats.add("searches")
+        key = cache.key(checkIn, checkOut)
+        cached = cache.get(key)
+        if cached is not None:
+            stats.add("cacheHits")
+            cached_numbers = set(cached.split(",")) if cached else set()
+            free = [room for room in rooms if room.number in cached_numbers]
+        else:
+            stats.add("cacheMisses")
+            with unit_of_work() as service:
+                free = service.find_free_rooms(stay)
+            cache.set(key, ",".join(sorted(room.number for room in free)))
         # Cursor pagination (L04): the rooms after the last one the client has seen, in text order.
         rest = sorted((room for room in free if room.number > after), key=lambda room: room.number)
         page = rest[:int(limit)]
@@ -100,6 +166,8 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
 
         with unit_of_work() as service:
             result = service.reserve(Guest(body["guestName"], body["guestEmail"]), room, DateRange(check_in, check_out))
+        if result.outcome == "Accepted":
+            cache.invalidate()
         return to_http(result)
 
     @app.delete("/reservations/{reservation_id}")
@@ -108,6 +176,7 @@ def create_app(rooms: list[Room], unit_of_work: UnitOfWork) -> FastAPI:
             cancelled = service.cancel(reservation_id)
         if not cancelled:
             return problem(404, "NotFound", f"There is no confirmed reservation {reservation_id}.")
+        cache.invalidate()
         return Response(status_code=204)
 
     return app

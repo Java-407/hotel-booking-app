@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Protocol
 
 
@@ -8,6 +9,7 @@ from typing import Protocol
 class Room:
     number: str
     type: str
+    nightly_price: Decimal
 
 
 class RoomCatalog(Protocol):

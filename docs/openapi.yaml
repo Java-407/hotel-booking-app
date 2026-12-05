@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.0.0
-  description: Search free rooms, book a room and cancel a reservation.
+  version: 1.1.0
+  description: Search free rooms, book a room, cancel a reservation and read the search counters.
 servers:
   - url: http://localhost:5080
 paths:
@@ -65,6 +65,9 @@ paths:
         "400":
           $ref: "#/components/responses/Problem"
           description: InvalidRequest when the body is not JSON (or not sent as application/json) or a field is missing, empty or not text; InvalidDates when a date is not a date such as 2026-11-12 or checkOut is not after checkIn; UnknownRoom when the hotel has no such room.
+        "402":
+          $ref: "#/components/responses/Problem"
+          description: PaymentDeclined when the deposit was declined; nothing was booked.
         "409":
           $ref: "#/components/responses/Problem"
           description: Unavailable when the room is booked for at least one night of the stay.
@@ -84,8 +87,27 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
           description: NotFound when there is no confirmed reservation with this id.
+  /stats:
+    get:
+      operationId: getStats
+      summary: Search counters since the app started
+      responses:
+        "200":
+          description: How many searches ran and what they cost the database and the cache.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
+              example: { searches: 1000, databaseQueries: 2000, cacheHits: 0, cacheMisses: 0 }
 components:
   schemas:
+    Stats:
+      type: object
+      required: [searches, databaseQueries, cacheHits, cacheMisses]
+      properties:
+        searches: { type: integer, minimum: 0 }
+        databaseQueries: { type: integer, minimum: 0 }
+        cacheHits: { type: integer, minimum: 0 }
+        cacheMisses: { type: integer, minimum: 0 }
     Room:
       type: object
       required: [number, type]
@@ -127,7 +149,7 @@ components:
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound]
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, PaymentDeclined]
           description: The error's name. Clients compare this value; detail is for people.
         status: { type: integer }
         detail: { type: string }

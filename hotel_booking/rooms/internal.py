@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from sqlalchemy import Engine, select
+from decimal import Decimal
+
+from sqlalchemy import Engine, Numeric, select
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from hotel_booking.rooms.catalog import Room
@@ -25,6 +27,7 @@ class RoomRow(RoomsTables):
     __tablename__ = "rooms"
     number: Mapped[str] = mapped_column(primary_key=True)
     type: Mapped[str]
+    nightly_price: Mapped[Decimal] = mapped_column(Numeric(10, 2))
 
 
 class PostgresRoomCatalog:
@@ -35,4 +38,4 @@ class PostgresRoomCatalog:
 
     def all(self) -> list[Room]:
         with Session(self._engine) as session:
-            return [Room(row.number, row.type) for row in session.scalars(select(RoomRow))]
+            return [Room(row.number, row.type, row.nightly_price) for row in session.scalars(select(RoomRow))]

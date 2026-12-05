@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from hotel_booking.notifications import Confirmation, NotificationSender
+from hotel_booking.payments import PaymentService, PaymentStatus, deposit_amount
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 from hotel_booking.rooms import Room
 
@@ -12,11 +13,16 @@ from hotel_booking.rooms import Room
 class ReservationStore(Protocol):
     """What BookingService needs from storage. Today a list in memory; from P07 a database."""
 
+    def next_reservation_id(self) -> str: ...
     def count(self) -> int: ...
     def has_overlap(self, room: Room, stay: DateRange) -> bool: ...
     def save(self, reservation: Reservation) -> None: ...
     def find(self, reservation_id: str) -> Reservation | None: ...
     def count_confirmed(self, room: Room, stay: DateRange) -> int: ...
+
+
+class OverlapRejected(Exception):
+    """The store found a Confirmed reservation on one of the nights."""
 
 
 @dataclass(frozen=True)
@@ -30,13 +36,14 @@ class BookingResult:
 
 
 class BookingService:
-    """Owns the booking rule. Uses only the public contracts of Rooms and Notifications."""
+    """Owns the booking rule. Uses only the public contracts of the other modules."""
 
     def __init__(self, rooms: list[Room], store: ReservationStore, notifications: NotificationSender,
-                 slow_step_seconds: float = 0) -> None:
+                 payments: PaymentService, slow_step_seconds: float = 0) -> None:
         self.rooms = rooms
         self.store = store
         self.notifications = notifications
+        self.payments = payments
         self.slow_step_seconds = slow_step_seconds
 
     def find_free_rooms(self, stay: DateRange) -> list[Room]:
@@ -50,8 +57,15 @@ class BookingService:
 
         time.sleep(self.slow_step_seconds)  # 0 normally; the race demo makes this step slow
 
-        reservation = Reservation(f"R{101 + self.store.count()}", guest, room, stay)
-        self.store.save(reservation)
+        reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
+        nights = (stay.check_out - stay.check_in).days
+        amount = deposit_amount(room.nightly_price * nights)
+        if self.payments.take_deposit(reservation.id, amount) is PaymentStatus.DECLINED:
+            return BookingResult("PaymentDeclined")
+        try:
+            self.store.save(reservation)
+        except OverlapRejected:
+            return BookingResult("Unavailable")
         try:
             # Notifications gets its own message: the five fields it needs, not the Reservation.
             self.notifications.send_confirmation(

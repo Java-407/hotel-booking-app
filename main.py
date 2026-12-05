@@ -12,20 +12,24 @@ import threading
 import time
 from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 
+import redis
 import uvicorn
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
-from hotel_booking.api import create_app
+from hotel_booking.api import CountingReservationStore, Stats, create_app
+from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.notifications.internal import EmailNotificationSender
+from hotel_booking.payments.internal import SimulatedPaymentService
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
 from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
-R7 = Room("R7", "Standard")
-R8 = Room("R8", "Deluxe")
+R7 = Room("R7", "Standard", Decimal("100.00"))
+R8 = Room("R8", "Deluxe", Decimal("150.00"))
 MAYA = Guest("Maya", "maya@example.com")
 OMAR = Guest("Omar", "omar@example.com")
 NORA = Guest("Nora", "nora@example.com")
@@ -45,7 +49,7 @@ def names(rooms: list[Room]) -> str:
 def run_demo() -> None:
     store = InMemoryReservationStore()
     email = EmailNotificationSender()
-    service = BookingService(CATALOG.all(), store, email)
+    service = BookingService(CATALOG.all(), store, email, SimulatedPaymentService())
 
     print(f"Free rooms 12-14 Nov: {names(service.find_free_rooms(nov(12, 14)))}")
     print(f"Maya books R7 12-14 Nov: {service.reserve(MAYA, R7, nov(12, 14))}")
@@ -61,7 +65,8 @@ def run_demo() -> None:
 def run_race() -> None:
     store = InMemoryReservationStore()
     # Each request now spends half a second between checking and saving.
-    service = BookingService(CATALOG.all(), store, EmailNotificationSender(), slow_step_seconds=0.5)
+    service = BookingService(CATALOG.all(), store, EmailNotificationSender(), SimulatedPaymentService(),
+                             slow_step_seconds=float(os.getenv("HOTEL_SLOW_STEP", "0.5")))
     stay = nov(12, 14)
     results: dict[str, BookingResult] = {}
 
@@ -87,16 +92,24 @@ def run_api() -> None:
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
     rooms = PostgresRoomCatalog(engine).all()
     email = EmailNotificationSender()
+    payments = SimulatedPaymentService()
+    slow_step = float(os.getenv("HOTEL_SLOW_STEP", "0"))
+    port = int(os.getenv("HOTEL_PORT", "5080"))
+    stats = Stats()
+    client = redis.Redis(host="localhost", port=int(os.getenv("HOTEL_REDIS_PORT", "6379")), decode_responses=True)
+    client.ping()
+    cache = AvailabilityCache(RedisKeyValueStore(client))
 
     @contextmanager
     def unit_of_work():
         # One request: a fresh store over its own session; save what changed at the end.
         with Session(engine) as session:
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, store, email)
+            yield BookingService(rooms, CountingReservationStore(store, stats), email, payments,
+                                 slow_step_seconds=slow_step)
             store.save_changes()
 
-    uvicorn.run(create_app(rooms, unit_of_work), host="localhost", port=5080)
+    uvicorn.run(create_app(rooms, unit_of_work, stats, cache), host="localhost", port=port)
 
 
 if __name__ == "__main__":
@@ -106,3 +119,5 @@ if __name__ == "__main__":
         run_demo()
     else:
         run_api()
+
+

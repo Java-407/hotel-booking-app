@@ -8,17 +8,17 @@
 | Reservation | Guest + room + stay + status, with an id such as R101 | Reservation (id, guest, room, stay, status) |
 | Confirmed | The room is promised to this guest for these nights | ReservationStatus.CONFIRMED |
 | Guest | The person a reservation is for, with a name and an email address (Maya, maya@example.com) | Guest |
-| Room | A room the hotel sells, known by its number and type (R7 Standard, R8 Deluxe) | Room (number, type) |
+| Room | A room the hotel sells, known by its number and type (R7 Standard, R8 Deluxe) | Room (number, type, nightly_price) |
 | Room type | The kind of room: Standard or Deluxe; it decides the nightly price | Room.type |
-| Nightly price | What one night in a room of this type costs; Deluxe costs more than Standard | not in code yet |
+| Nightly price | What one night in a room of this type costs; Deluxe costs more than Standard | Room.nightly_price |
 | Out of service | The room is not offered to guests, for example R8 during repairs | not in code yet |
 | Cancelled | The promise is withdrawn; the nights are free again, but the reservation is kept | ReservationStatus.CANCELLED |
-| Book | Ask for a room for a stay; the answer is Accepted with an id, Unavailable or InvalidDates | BookingService.reserve(guest, room, stay) |
+| Book | Ask for a room for a stay; the answer is Accepted with an id, Unavailable, InvalidDates or PaymentDeclined | BookingService.reserve(guest, room, stay) |
 | Cancel | Withdraw a reservation by its id, for example a guest who phones the desk | BookingService.cancel(reservation_id) |
 | Free rooms | The rooms with no Confirmed reservation sharing a night with the stay | BookingService.find_free_rooms(stay) |
-| Deposit | 30% of the stay's price, taken when the guest books | not in code yet |
-| Paid | The deposit was taken successfully | not in code yet |
-| Declined | The deposit could not be taken (for example the card was refused) | not in code yet |
+| Deposit | 30% of the stay's price, taken when the guest books | deposit_amount(nightly_price × nights), PaymentService.take_deposit(reservation_id, amount) |
+| Paid | The deposit was taken successfully | PaymentStatus.PAID |
+| Declined | The deposit could not be taken (for example the card was refused) | PaymentStatus.DECLINED, BookingResult("PaymentDeclined") |
 | Confirmation message | The email or SMS that tells the guest "R101 is confirmed: room R7, 12–14 Nov" | NotificationSender.send_confirmation(reservation) |
 | Sent | The message reached the email or SMS provider | not in code yet |
 | Failed | The message could not be sent; it is recorded and reported, the booking stays | not in code yet (today only BookingResult.notification_failed) |
@@ -61,7 +61,7 @@ Rules this context owns:
 - Check-out must be after check-in.
 - Cancelling a reservation frees its nights for new bookings.
 
-Needs from other contexts: the list of rooms (Rooms); from P17, a deposit (Payments).
+Needs from other contexts: the list of rooms (Rooms) and the deposit answer (Payments).
 Tells other contexts: ReservationConfirmed (Notifications).
 
 ## Payments
@@ -79,7 +79,7 @@ Rules this context owns:
 - Only a Paid deposit can be refunded.
 
 Needs from other contexts: the nightly price (Rooms), to work out 30% of the stay.
-Tells other contexts: nothing; it only answers Paid or Declined when Reservations asks (from P17).
+Tells other contexts: nothing; it only answers Paid or Declined when Reservations asks.
 
 ## Notifications
 
@@ -136,7 +136,7 @@ The answer and its fields:
 
 Never crosses: reservations. Rooms never learns who booked which room.
 
-### Reservations → Payments: take a deposit (question, from P17)
+### Reservations → Payments: take a deposit (question)
 
 Sent when: a booking holds a room and needs the deposit before it is confirmed (the P17 saga).
 
