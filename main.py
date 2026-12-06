@@ -10,16 +10,21 @@ import os
 import sys
 import threading
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Callable
 
 import redis
 import uvicorn
+from fastapi.responses import Response
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
+from hotel_booking.api_reads import ReadAnswer, ReadFrom, ReadYourWrites
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.payments.internal import SimulatedPaymentService
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
@@ -90,6 +95,14 @@ def run_race() -> None:
 def run_api() -> None:
     # The wiring for the web app: PostgreSQL from docker-compose.yml (HOTEL_DB_PORT only if 5432 is taken).
     engine = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_DB_PORT', '5432')}/hotel")
+    # P12: the same tables on the replica, through a second engine: one engine is one database.
+    replica = create_engine(f"postgresql+psycopg://hotel:hotel@localhost:{os.getenv('HOTEL_REPLICA_PORT', '5433')}/hotel")
+    # P12: how long a guest's own reads stay on the primary after she writes. It must be far longer
+    # than the lag measured in Step 2; HOTEL_READ_YOUR_WRITES_SECONDS changes it.
+    own_writes = ReadYourWrites(
+        lambda: datetime.now(timezone.utc),
+        timedelta(seconds=int(os.getenv("HOTEL_READ_YOUR_WRITES_SECONDS", "5"))),
+    )
     rooms = PostgresRoomCatalog(engine).all()
     email = EmailNotificationSender(send_seconds=float(os.getenv("HOTEL_EMAIL_SECONDS", "0")))
     notifications = QueuedNotificationSender(
@@ -123,8 +136,34 @@ def run_api() -> None:
                 transaction.rollback()
             return answer
 
+    def read_on(database: Engine, work: Callable[[BookingService], Response]) -> Response:
+        # Closing the session ends the read's implicit transaction without saving anything.
+        with Session(database) as session:
+            store = PostgresReservationStore(session, rooms)
+            return work(BookingService(rooms, CountingReservationStore(store, stats), notifications, payments))
+
+    # P12: one read, on the database the API asked for. No transaction is committed and nothing is
+    # saved: a read changes nothing. If the replica fails to answer - stopped, restarting,
+    # refusing connections - the read is asked again on the primary, which always has the answer, and
+    # Hotel-Read-From says so.
+    def reads(wanted: ReadFrom, work: Callable[[BookingService], Response]) -> ReadAnswer:
+        if wanted == ReadFrom.REPLICA:
+            try:
+                return ReadAnswer(read_on(replica, work), ReadFrom.REPLICA)
+            except OperationalError as error:
+                # SQLAlchemy's OperationalError is what psycopg raises for a database that cannot be
+                # reached or stops mid-query. Anything else is a bug and is not caught. psycopg's
+                # message spans several lines, so it is folded into one.
+                print(f"The replica did not answer ({' '.join(str(error.orig).split())}); reading from the primary.")
+                return ReadAnswer(read_on(engine, work), ReadFrom.PRIMARY)
+        return ReadAnswer(read_on(engine, work), ReadFrom.PRIMARY)
+
     try:
-        uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts), host="localhost", port=port)
+        uvicorn.run(
+            create_app(rooms, unit_of_work, reads, own_writes, stats, cache, notifications.counts),
+            host="localhost",
+            port=port,
+        )
     finally:
         # P10 Step 6: drain the queue before the worker stops, so a polite shutdown owes nobody
         # an email. Nothing here helps with kill -9: see docs/queue-trace.md.

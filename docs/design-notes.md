@@ -224,3 +224,12 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - (Step 5) The same key with a different request hash answers `422 IdempotencyKeyReused`; two different keys still make two bookings; OpenAPI 1.3.0 documents the optional header and the 422.
 - (Step 6) Added `hotel_booking/api_retry.py` `with_backoff` (100 ms doubling to 3200 ms, full jitter, deadline measured from before the first attempt).
 - Limit: keys live in one database and no cleanup job runs yet (the 24-hour `DELETE` in ADR-005 is only a statement), so the table grows; and the confirmation is still queued before `COMMIT`, so only P17's transactional outbox can close the queue-then-rollback gap.
+
+# P12 design notes
+
+- (Step 1) Added the `replica` service (`postgres:18`, port `5433`, `pg_basebackup` on first start) in `docker-compose.yml`, `db/pg_hba.conf` allowing `replication` for `hotel`, and `pg_create_physical_replication_slot('replica')` in `db/init.sql` (`max_slot_wal_keep_size=1GB`).
+- (Step 2) Measured replica lag in `docs/replica-lag.md`: quiet `bytes_behind = 0`, straight after 200,000 rows `bytes_behind = 7,838,528` (while `replay_lag` still showed `561 ms`), and 1 s later `632 ms`, `609 ms`, and `342 ms` across three bursts.
+- (Step 3) Added `BookingService.find_reservation`, `GET /reservations/{id}`, `hotel_booking/api_reads.py`, and `reads()`/`read_on()` in `main.py` with `OperationalError` fallback to primary; pausing replica WAL replay reproduced `404 NotFound` (`Hotel-Read-From: replica`) for a committed booking.
+- (Step 4) Implemented `ReadYourWrites` (`hotel-wrote-at` cookie for `HOTEL_READ_YOUR_WRITES_SECONDS=5`) on `201`/`204`, routed `GET /reservations/{id}` and cache-miss searches through `own_writes.choose(request)`, updated `docs/openapi.yaml` to `1.4.0`, and brought checks to 31 tests OK + 3 contracts kept.
+- (Step 5) Verified stopping the async replica falls back reads to primary and leaves writes fast (`21.5 ms`), whereas `synchronous_commit = 'remote_apply'` blocks `COMMIT` on `SyncRep` (`10.007 s` client timeout, booking saved silently once replica restarts); recorded in `docs/replica-lag.md`.
+- (Step 6) Documented read routing, the 5 s window, the 30 s Redis cache interaction, lost-primary risk, and rejected alternatives in `docs/adr-006-read-replica.md`.
