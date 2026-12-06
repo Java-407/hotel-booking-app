@@ -205,5 +205,16 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - Chose a bounded queue and worker over Actor, Reactive pipeline, Fork–join, Structured concurrency, and STM, and accepted the in-memory crash loss until P17's transactional outbox (`docs/adr-004-notification-concurrency.md`).
 - Checks: 23 tests OK, `Contracts: 3 kept, 0 broken`.
 
+# P11 design notes
 
+- `test_the_same_key_twice_makes_one_booking_and_returns_the_same_id` asserts that retrying Maya's booking with `Idempotency-Key: k-7f3a` returns `201` with the same body and leaves 1 reservation; today the second request gets `409` (`Unavailable`) for Maya's own room.
 
+## Concurrency models (Step 7)
+
+- Actor (one mailbox per room): rejected, it would also serialise bookings per room and move the booking rule out of PostgreSQL, which ADR-003 decided against.
+- Reactive pipeline: rejected, there is only one stage, so built-in backpressure between stages buys nothing.
+- Fork-join: rejected, nobody waits for the email, so there is nothing to split and join.
+- Structured concurrency: rejected, the email must outlive the request, and structured concurrency guarantees the opposite.
+- Software transactional memory: rejected, there is no shared state to compose; the queue is the only shared thing and it is already thread-safe.
+- Kept: a bounded in-memory queue with one worker, because it is the simplest shape that has a limit for one fire-and-forget stage.
+- Still cannot: survive the process dying; a killed process loses the queue with nothing recording it (P17, the transactional outbox).
