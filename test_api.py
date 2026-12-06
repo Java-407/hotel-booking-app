@@ -5,7 +5,6 @@ Run them with the other tests from the hotel-booking folder:  python -m unittest
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
@@ -13,10 +12,11 @@ from fastapi.testclient import TestClient
 
 from hotel_booking.api import CountingReservationStore, Stats, create_app
 from hotel_booking.api_cache import AvailabilityCache
+from hotel_booking.api_retry import with_backoff
 from hotel_booking.notifications import Confirmation
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.reservations import BookingService, DateRange
-from hotel_booking.reservations.internal import InMemoryReservationStore
+from hotel_booking.reservations.internal import InMemoryIdempotencyStore, InMemoryReservationStore
 from hotel_booking.rooms import Room
 from test_booking_service import FakePaymentService
 
@@ -48,13 +48,13 @@ class InMemoryKeyValueStore:
 def make_app(decline: bool = False) -> tuple[TestClient, Stats, InMemoryReservationStore]:
     """The web app with the in-memory store; FastAPI's TestClient sends the requests without a network."""
     store = InMemoryReservationStore()
+    keys = InMemoryIdempotencyStore()
     stats = Stats()
     service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailNotificationSender(),
                              FakePaymentService(decline))
 
-    @contextmanager
-    def unit_of_work():
-        yield service  # a list in memory has nothing to save at the end of a request
+    def unit_of_work(work):
+        return work(service, keys)  # a list in memory has nothing to commit at the end of a request
 
     cache = AvailabilityCache(InMemoryKeyValueStore())
     return TestClient(create_app([R7, R8], unit_of_work, stats, cache)), stats, store
@@ -95,13 +95,13 @@ class ApiTests(unittest.TestCase):
 
     def test_two_threads_booking_the_same_night_get_201_and_409(self):
         store = InMemoryReservationStore()
+        keys = InMemoryIdempotencyStore()
         stats = Stats()
         service = BookingService([R7, R8], CountingReservationStore(store, stats), EmailNotificationSender(),
                                  FakePaymentService(), slow_step_seconds=0.3)
 
-        @contextmanager
-        def unit_of_work():
-            yield service
+        def unit_of_work(work):
+            return work(service, keys)
 
         cache = AvailabilityCache(InMemoryKeyValueStore())
         client = TestClient(create_app([R7, R8], unit_of_work, stats, cache))
@@ -206,6 +206,76 @@ class NotificationQueueTests(unittest.TestCase):
         self.assertEqual(10, counts.completed)
         self.assertEqual(0, counts.queued)
         self.assertEqual(10, slow.sent)
+
+
+class SafeRetryTests(unittest.TestCase):
+    """P11: a booking that is sent twice is made once, and a retry loop knows when to stop."""
+
+    @staticmethod
+    def _book(client: TestClient, key: str, body: dict):
+        """A POST carrying an Idempotency-Key header, as a retry would send it."""
+        return client.post("/reservations", json=body, headers={"Idempotency-Key": key})
+
+    def test_the_same_key_twice_makes_one_booking_and_returns_the_same_id(self) -> None:
+        client, _, store = make_app()
+        first = self._book(client, "k-7f3a", MAYA)
+        retry = self._book(client, "k-7f3a", MAYA)
+        self.assertEqual(201, first.status_code)
+        self.assertEqual(201, retry.status_code)
+        self.assertEqual(first.content, retry.content)
+        self.assertEqual(1, store.count(), "the retry did not book again")
+
+    def test_the_same_key_for_a_different_request_is_refused(self) -> None:
+        client, _, store = make_app()
+        self.assertEqual(201, self._book(client, "k-7f3a", MAYA).status_code)
+        other = self._book(client, "k-7f3a", {**MAYA, "room": "R8"})
+        self.assertEqual(422, other.status_code)
+        self.assertEqual("IdempotencyKeyReused", other.json()["title"])
+        self.assertEqual(1, store.count())
+
+    def test_two_different_keys_make_two_bookings(self) -> None:
+        client, _, store = make_app()
+        first = self._book(client, "k-one", MAYA)
+        nora = {"guestName": "Nora", "guestEmail": "nora@example.com", "room": "R7",
+                "checkIn": "2026-11-14", "checkOut": "2026-11-16"}
+        second = self._book(client, "k-two", nora)
+        self.assertEqual(201, first.status_code)
+        self.assertEqual(201, second.status_code)
+        self.assertEqual(2, store.count())
+
+    def test_with_backoff_tries_until_the_deadline_then_reraises(self) -> None:
+        attempts: list[int] = []
+        slept: list[float] = []
+        clock = [0.0]
+
+        def failing() -> None:
+            attempts.append(1)
+            raise RuntimeError("down")
+
+        def fake_sleep(seconds: float) -> None:
+            slept.append(seconds * 1000)
+            clock[0] += seconds * 1000
+
+        with self.assertRaises(RuntimeError):
+            with_backoff(failing, deadline_ms=1000, wait=lambda ceiling: ceiling,
+                         sleep=fake_sleep, now=lambda: clock[0])
+        self.assertEqual(4, len(attempts))
+        self.assertEqual(700, sum(slept))
+
+        attempts.clear()
+        slept.clear()
+        clock[0] = 0.0
+
+        def slow_failing() -> None:
+            attempts.append(1)
+            clock[0] += 300
+            raise RuntimeError("down")
+
+        with self.assertRaises(RuntimeError):
+            with_backoff(slow_failing, deadline_ms=1000, wait=lambda ceiling: ceiling,
+                         sleep=fake_sleep, now=lambda: clock[0])
+        self.assertEqual(3, len(attempts))
+        self.assertEqual(300, sum(slept))
 
 
 if __name__ == "__main__":

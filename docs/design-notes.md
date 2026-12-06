@@ -205,10 +205,6 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - Chose a bounded queue and worker over Actor, Reactive pipeline, Fork–join, Structured concurrency, and STM, and accepted the in-memory crash loss until P17's transactional outbox (`docs/adr-004-notification-concurrency.md`).
 - Checks: 23 tests OK, `Contracts: 3 kept, 0 broken`.
 
-# P11 design notes
-
-- `test_the_same_key_twice_makes_one_booking_and_returns_the_same_id` asserts that retrying Maya's booking with `Idempotency-Key: k-7f3a` returns `201` with the same body and leaves 1 reservation; today the second request gets `409` (`Unavailable`) for Maya's own room.
-
 ## Concurrency models (Step 7)
 
 - Actor (one mailbox per room): rejected, it would also serialise bookings per room and move the booking rule out of PostgreSQL, which ADR-003 decided against.
@@ -218,3 +214,13 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - Software transactional memory: rejected, there is no shared state to compose; the queue is the only shared thing and it is already thread-safe.
 - Kept: a bounded in-memory queue with one worker, because it is the simplest shape that has a limit for one fire-and-forget stage.
 - Still cannot: survive the process dying; a killed process loses the queue with nothing recording it (P17, the transactional outbox).
+
+# P11 design notes
+
+- `test_the_same_key_twice_makes_one_booking_and_returns_the_same_id` asserts that retrying Maya's booking with `Idempotency-Key: k-7f3a` returns `201` with the same body and leaves 1 reservation; today the second request gets `409` (`Unavailable`) for Maya's own room.
+- (Step 2) Added the `idempotency_keys` table (`key text PRIMARY KEY`, `request_hash`, `reservation_id`, `created_at`) and recreated the database; `reservations_no_overlap` survives and the `\d` checks match.
+- (Step 3) Added `KeyClaim` and `IdempotencyStore` in `hotel_booking/reservations/idempotency.py` with in-memory and PostgreSQL stores; `main.py`'s unit of work now builds the reservation and key stores on one session and commits or rolls back that one transaction, and `save_changes` only flushes.
+- (Step 4) `PostgresIdempotencyStore.claim` inserts inside a savepoint and catches exactly `23505`; a repeat returns the stored id with `201` and sends no second confirmation; `PostgresReservationStore.save` retries a `40P01` deadlock once.
+- (Step 5) The same key with a different request hash answers `422 IdempotencyKeyReused`; two different keys still make two bookings; OpenAPI 1.3.0 documents the optional header and the 422.
+- (Step 6) Added `hotel_booking/api_retry.py` `with_backoff` (100 ms doubling to 3200 ms, full jitter, deadline measured from before the first attempt).
+- Limit: keys live in one database and no cleanup job runs yet (the 24-hour `DELETE` in ADR-005 is only a statement), so the table grows; and the confirmation is still queued before `COMMIT`, so only P17's transactional outbox can close the queue-then-rollback gap.

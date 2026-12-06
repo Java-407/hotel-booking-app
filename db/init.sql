@@ -31,3 +31,15 @@ CREATE TABLE reservations (
 
 INSERT INTO rooms (number, type, nightly_price) VALUES
     ('R7', 'Standard', 100.00), ('R8', 'Deluxe', 150.00);
+
+-- P11: the Reservations module's idempotency keys, one row per booking key a client sent.
+-- `key` is the primary key, so a second request with the same key collides right there: the
+-- database, not the app, decides which of two simultaneous requests is the first.
+-- `reservation_id` stays empty until the booking is made, then names the row to replay.
+-- The key and its reservation are written in the same transaction, so they belong together here.
+CREATE TABLE idempotency_keys (
+    key            text PRIMARY KEY,
+    request_hash   text NOT NULL,
+    reservation_id text,
+    created_at     timestamptz NOT NULL DEFAULT now()
+);

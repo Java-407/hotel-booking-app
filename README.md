@@ -3,13 +3,16 @@
 [English](README.en.md) · **O'zbekcha**
 
 Advanced Software Design & Architecture amaliyotlari davomida qurilayotgan mehmonxona bron qilish ilovasi.
-Hozirgi holat: **P10**. Bu to'rtta moduldan (Rooms, Reservations, Payments, Notifications) iborat
+Hozirgi holat: **P11**. Bu to'rtta moduldan (Rooms, Reservations, Payments, Notifications) iborat
 modular monolith. Ilova http://localhost:5080 dagi HTTP API orqali ishlaydi, xonalar va bronlar
 PostgreSQL'da saqlanadi, bron qoidasi esa PostgreSQL exclusion constraint bilan himoyalangan.
 P08 dan beri bo'sh xonalar qidiruvi Redis keshidan o'qiydi (cache-aside, TTL 30 soniya), **GET /stats**
 hisoblagichlarni ko'rsatadi, **tools/measure.py** qidiruvni o'lchaydi.
 P10 dan beri tasdiqlash emaili so'rov ichida emas, cheklangan (bounded) fon navbatidan yuboriladi: bron
 millisekundda javob beradi, navbat to'lsa email rad etiladi va sanaladi (bron baribir muvaffaqiyatli).
+P11 dan beri bron ixtiyoriy **Idempotency-Key** sarlavhasini qabul qiladi: bir xil kalit bilan qayta
+yuborilgan so'rov o'sha bronni qaytaradi (409 emas), boshqa so'rov uchun ishlatilgan kalit esa **422**
+oladi; mijozlar **hotel_booking/api_retry.py** dagi backoff bilan qayta urinadi.
 
 ## Ishga tushirish
 
@@ -36,7 +39,7 @@ python tools/race_http.py http://localhost:5081   # DOUBLE BOOKED yoki CORRECT c
 python tools/measure.py          # 1000 ta qidiruv va GET /stats farqi (ilova ishlab turganda)
 ```
 
-Tekshiruvlar: 23 ta test (12 ta xulq + 11 ta API va navbat) va `pyproject.toml` dagi uchta modul chegarasi.
+Tekshiruvlar: 27 ta test (12 ta xulq + 15 ta API va navbat) va `pyproject.toml` dagi uchta modul chegarasi.
 
 ```text
 python -m unittest -v
@@ -54,6 +57,7 @@ hotel_booking/
 ├── payments/        PaymentStatus, PaymentService    | ichki: SimulatedPaymentService
 ├── notifications/   Confirmation, NotificationSender | ichki: Email/Sms yuboruvchilar
 ├── api.py           HTTP endpointlar (uchta + GET /stats), to'rtta moduldan tashqarida
+├── api_retry.py     backoff, jitter va deadline bilan qayta urinish, to'rtta moduldan tashqarida
 └── api_cache.py     Redisdagi qidiruv keshi, to'rtta moduldan tashqarida
 main.py              wiring: ichki kodni nomlaydigan yagona ilova fayli
 db/init.sql          rooms va reservations jadvallari (har modulga bittadan, foreign key yo'q)
@@ -67,7 +71,7 @@ tools/burst.py       30 ta bronni ketma-ket yuboradi va GET /stats ni o'qiydi (f
 | Fayl | Amaliyot |
 |---|---|
 | `docs/requirements.md` | P03: R1–R6 talablari, tekshiruvlari va isbot qatorlari |
-| `docs/design-notes.md` | P03, P04, P06, P07, P08, P09 va P10 bo'yicha qaydlar |
+| `docs/design-notes.md` | P03, P04, P06, P07, P08, P09, P10 va P11 bo'yicha qaydlar |
 | `docs/diagrams.drawio` | Use cases, Classes, Sequence - book/cancel, Activity - book (P03); Classes - after (P04); Context map (P05); Modules (P06) |
 | `docs/quality-scenarios.md` | P05: manfaatdor tomonlar va S1–S6 ssenariylari |
 | `docs/contexts.md` | P05: so'zlar, to'rtta kontekst, qoida egalari, har bir chegaradan nima o'tadi |
@@ -81,6 +85,7 @@ tools/burst.py       30 ta bronni ketma-ket yuboradi va GET /stats ni o'qiydi (f
 | `docs/queue-trace.md` | P10: emailning narxi, cheklanmagan va cheklangan navbat, to'xtatish |
 | `docs/adr-004-notification-concurrency.md` | P10: tasdiqlash emailini cheklangan navbatdan yuborish qarori |
 | `docs/adr-003-booking-concurrency.md` | P09: exclusion constraint haqidagi qaror |
+| `docs/adr-005-idempotent-booking.md` | P11: xavfsiz qayta urinish (idempotent bron) qarori |
 | `docs/himoya-izohlari.md` | Individual himoya uchun o'zbekcha izohlar |
 
 

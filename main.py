@@ -10,7 +10,6 @@ import os
 import sys
 import threading
 import time
-from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 
@@ -24,7 +23,8 @@ from hotel_booking.api_cache import AvailabilityCache, RedisKeyValueStore
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
 from hotel_booking.payments.internal import SimulatedPaymentService
 from hotel_booking.reservations import BookingResult, BookingService, DateRange, Guest
-from hotel_booking.reservations.internal import InMemoryReservationStore, PostgresReservationStore
+from hotel_booking.reservations.internal import (InMemoryReservationStore, PostgresIdempotencyStore,
+                                                 PostgresReservationStore)
 from hotel_booking.rooms import Room
 from hotel_booking.rooms.internal import InMemoryRoomCatalog, PostgresRoomCatalog
 
@@ -105,14 +105,23 @@ def run_api() -> None:
     client.ping()
     cache = AvailabilityCache(RedisKeyValueStore(client))
 
-    @contextmanager
-    def unit_of_work():
-        # One request: a fresh store over its own session; save what changed at the end.
+    def unit_of_work(work):
+        # One request: the reservations and the idempotency keys share one session and one
+        # transaction. The key store is not wrapped by the counting store, so GET /stats is
+        # unchanged. Commit only for a 2xx answer, so a refused booking leaves no key behind.
         with Session(engine) as session:
+            transaction = session.begin()
             store = PostgresReservationStore(session, rooms)
-            yield BookingService(rooms, CountingReservationStore(store, stats), notifications, payments,
-                                 slow_step_seconds=slow_step)
+            keys = PostgresIdempotencyStore(session)
+            service = BookingService(rooms, CountingReservationStore(store, stats), notifications, payments,
+                                     slow_step_seconds=slow_step)
+            answer = work(service, keys)
             store.save_changes()
+            if 200 <= answer.status_code < 300:
+                transaction.commit()
+            else:
+                transaction.rollback()
+            return answer
 
     try:
         uvicorn.run(create_app(rooms, unit_of_work, stats, cache, notifications.counts), host="localhost", port=port)
