@@ -132,6 +132,7 @@ paths:
         "404":
           $ref: "#/components/responses/Problem"
           description: NotFound when there is no confirmed reservation with this id.
+  /reservations/{id}/special-request:
     put:
       operationId: editSpecialRequest
       summary: Change the guest's special request, based on the version the client read
@@ -244,7 +245,7 @@ components:
         room: { type: string, example: R7 }
         checkIn: { type: string, format: date, example: "2026-11-12" }
         checkOut: { type: string, format: date, example: "2026-11-14" }
-        status: { type: string, enum: [Confirmed, Cancelled] }
+        status: { type: string, enum: [Pending, Confirmed, Cancelled] }
         specialRequest:
           type: [string, "null"]
           maxLength: 200
