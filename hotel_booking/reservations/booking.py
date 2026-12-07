@@ -72,13 +72,9 @@ class BookingService:
             self.store.save(reservation)
         except OverlapRejected:
             return BookingResult("Unavailable")
-        try:
-            # Notifications gets its own message: the five fields it needs, not the Reservation.
-            self.notifications.send_confirmation(
-                Confirmation(reservation.id, guest.email, room.number, stay.check_in, stay.check_out))
-        except Exception:
-            # R6: the booking is already saved, so a failed message must not undo or hide it.
-            return BookingResult("Accepted", reservation.id, notification_failed=True)
+        # Notifications gets its own message: the five fields it needs, not the Reservation.
+        self.notifications.send_confirmation(
+            Confirmation(reservation.id, guest.email, room.number, stay.check_in, stay.check_out))
         return BookingResult("Accepted", reservation.id)
 
     def find_reservation(self, reservation_id: str) -> Reservation | None:

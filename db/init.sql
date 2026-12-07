@@ -56,3 +56,21 @@ CREATE TABLE decisions (
     decision       text        NOT NULL CHECK (decision IN ('commit', 'abort')),
     decided_at     timestamptz NOT NULL DEFAULT now()
 );
+
+-- P12c Step 2: the outbox holds each note owed, in the booking's commit; emails holds every note
+-- the email service has acted on.
+CREATE TABLE outbox (
+    id             bigint      GENERATED ALWAYS AS IDENTITY (START WITH 9001) PRIMARY KEY,
+    event          text        NOT NULL,
+    reservation_id text        NOT NULL,
+    payload        jsonb       NOT NULL,
+    sent           boolean     NOT NULL DEFAULT false,
+    created_at     timestamptz NOT NULL DEFAULT now(),
+    UNIQUE (reservation_id, event)
+);
+
+CREATE TABLE emails (
+    note_id        bigint      PRIMARY KEY,
+    reservation_id text        NOT NULL,
+    sent_at        timestamptz NOT NULL DEFAULT now()
+);
