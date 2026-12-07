@@ -240,3 +240,6 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - (Step 4) `hotel_booking/api_commit.py` implements `TwoPhaseCommit`: PREPARE both, write `decisions` row in its own transaction, then COMMIT PREPARED both. A PREPARE "no" aborts (ROLLBACK PREPARED all asked, including the one that said no). Decision-not-written leaves both prepared (never rolled back). Failed COMMIT PREPARED is reported and left for manual finish (never rolled back).
 - (Step 5) `main.py` unit_of_work opens hotel+payments sessions; on 2xx with a deposit it runs 2PC and returns 503 `NotBooked` on abort. `HOTEL_CRASH_BETWEEN_PHASES=1` exits after the decision is written and before phase two. After PREPARE the sessions are invalidated so SQLAlchemy does not issue a plain ROLLBACK. Live crash/stuck-promise run is `TODO(run this)` in `docs/two-databases.md` (Docker unavailable).
 - (Step 6) OpenAPI 1.5.0 documents 402 `DepositDeclined` and 503 `NotBooked`; Problem title enum lists new titles and notes unknown titles should be treated as generic for their status code.
+
+# P12c design notes
+
