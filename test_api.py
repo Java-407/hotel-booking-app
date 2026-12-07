@@ -1,4 +1,4 @@
-"""The six API tests: HTTP in, HTTP out, with the reservations in a list.
+﻿"""The API tests, with the reservations in a list.
 
 Run them with the other tests from the hotel-booking folder:  python -m unittest -v
 """
@@ -17,10 +17,11 @@ from hotel_booking.api_reads import READ_FROM_HEADER, ReadAnswer, ReadFrom, Read
 from hotel_booking.api_retry import with_backoff
 from hotel_booking.notifications import Confirmation
 from hotel_booking.notifications.internal import EmailNotificationSender, QueuedNotificationSender
+from hotel_booking.payments import PaymentStatus
+from hotel_booking.payments.internal import InMemoryPaymentService, STARTING_BALANCES
 from hotel_booking.reservations import BookingService, DateRange
 from hotel_booking.reservations.internal import InMemoryIdempotencyStore, InMemoryReservationStore
 from hotel_booking.rooms import Room
-from test_booking_service import FakePaymentService
 
 R7 = Room("R7", "Standard", Decimal("100.00"))
 R8 = Room("R8", "Deluxe", Decimal("150.00"))
@@ -52,6 +53,7 @@ def new_app(
     replica_is_behind: bool = False,
     clock: Callable[[], datetime] | None = None,
     decline: bool = False,
+    payments: Any = None,
 ):
     """One app over one list store, so a test can look at the store afterwards.
 
@@ -65,7 +67,8 @@ def new_app(
     keys = InMemoryIdempotencyStore()
     stats = Stats()
     rooms = [R7, R8]
-    payments = FakePaymentService(decline)
+    if payments is None:
+        payments = DecliningPayments() if decline else InMemoryPaymentService(STARTING_BALANCES)
     notifications = EmailNotificationSender()
 
     def unit_of_work(work):
@@ -78,7 +81,7 @@ def new_app(
     def reads(wanted, work):
         source = store if wanted == ReadFrom.PRIMARY else replica
         return ReadAnswer(
-            work(BookingService(rooms, CountingReservationStore(source, stats), notifications, payments)),
+            work(BookingService(rooms, CountingReservationStore(source, stats), notifications, FailingPayments())),
             wanted,
         )
 
@@ -95,6 +98,16 @@ def make_app(decline: bool = False) -> tuple[TestClient, Stats, InMemoryReservat
 
 def new_client(decline: bool = False) -> TestClient:
     return make_app(decline)[0]
+
+
+class DecliningPayments:
+    def take_deposit(self, reservation_id: str, guest_email: str, amount: Decimal) -> PaymentStatus:
+        return PaymentStatus.DECLINED
+
+
+class FailingPayments:
+    def take_deposit(self, reservation_id: str, guest_email: str, amount: Decimal) -> PaymentStatus:
+        raise AssertionError("reads never touch the payments database")
 
 
 class TestClock:
@@ -148,8 +161,8 @@ class ApiTests(unittest.TestCase):
         response = new_client(decline=True).post("/reservations", json=MAYA)
         self.assertEqual(402, response.status_code)
         self.assertEqual("application/problem+json", response.headers["content-type"])
-        self.assertEqual('{"title":"PaymentDeclined","status":402,'
-                         '"detail":"The deposit was declined; nothing was booked."}', response.text)
+        self.assertEqual('{"title":"DepositDeclined","status":402,'
+                         '"detail":"The deposit for this stay could not be taken."}', response.text)
 
     def test_two_threads_booking_the_same_night_get_201_and_409(self):
         app, store, _ = new_app(slow_step_seconds=0.3)
@@ -192,6 +205,33 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(only_r8, client.get(SEARCH).json())
         self.assertEqual(204, client.delete(f"/reservations/{reservation_id}").status_code)
         self.assertEqual(both, client.get(SEARCH).json())
+
+
+class DepositTests(unittest.TestCase):
+    """P12b: a booking takes 120 EUR a night from the guest's account, or is not made."""
+
+    def test_a_booking_takes_the_deposit(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        client = TestClient(new_app(payments=payments)[0])
+
+        booked = client.post("/reservations", json=MAYA)  # R7, 12-14 November: two nights
+
+        self.assertEqual(201, booked.status_code)
+        self.assertEqual({"R101": Decimal(240)}, payments.taken)
+        self.assertEqual(Decimal(260), payments.balances["maya@example.com"], "500 - 240")
+
+    def test_a_declined_deposit_books_nothing(self) -> None:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
+        app, store, _ = new_app(payments=payments)
+        client = TestClient(app)
+
+        # Ali has 100 EUR in his account; two nights cost 240.
+        refused = client.post("/reservations", json=dict(MAYA, guestName="Ali", guestEmail="ali@example.com"))
+
+        self.assertEqual(402, refused.status_code)
+        self.assertEqual("DepositDeclined", refused.json()["title"])
+        self.assertEqual(0, store.count(), "no booking was saved")
+        self.assertEqual(Decimal(100), payments.balances["ali@example.com"], "and no money was taken")
 
 
 class NotificationQueueTests(unittest.TestCase):
@@ -372,5 +412,3 @@ class ReadReplicaTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-

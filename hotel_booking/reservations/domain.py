@@ -16,9 +16,12 @@ class DateRange:
     def is_valid(self) -> bool:
         return self.check_out > self.check_in
 
-    # Two stays overlap when they share at least one night.
+        # Two stays overlap when they share at least one night.
     def overlaps(self, other: DateRange) -> bool:
         return self.check_in < other.check_out and other.check_in < self.check_out
+
+    def nights(self) -> int:
+        return (self.check_out - self.check_in).days
 
 
 @dataclass(frozen=True)

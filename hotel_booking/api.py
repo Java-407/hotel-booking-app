@@ -1,4 +1,4 @@
-"""The HTTP API: three endpoints that turn HTTP requests into BookingService calls and back.
+﻿"""The HTTP API: endpoints that turn HTTP requests into BookingService calls and back.
 
 It lives outside the four modules and uses only their public contracts. main.py decides
 which store the endpoints use, through unit_of_work.
@@ -101,8 +101,10 @@ def to_http(result: BookingResult) -> JSONResponse:
     if result.outcome == "Accepted":
         return JSONResponse({"id": result.reservation_id, "status": "Confirmed",
                              "notificationFailed": result.notification_failed}, 201)
-    if result.outcome == "PaymentDeclined":
-        return problem(402, "PaymentDeclined", "The deposit was declined; nothing was booked.")
+    if result.outcome == "DepositDeclined":
+        return problem(402, "DepositDeclined", "The deposit for this stay could not be taken.")
+    if result.outcome == "PaymentsUnavailable":
+        return problem(503, "NotBooked", "The payments database did not answer, so nothing was booked.")
     if result.outcome == "Unavailable":
         return problem(409, "Unavailable", "The room is booked for at least one night of this stay.")
     return problem(400, "InvalidDates", "checkOut must be after checkIn.")

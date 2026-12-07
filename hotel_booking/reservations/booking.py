@@ -1,13 +1,18 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Protocol
 
 from hotel_booking.notifications import Confirmation, NotificationSender
-from hotel_booking.payments import PaymentService, PaymentStatus, deposit_amount
+from hotel_booking.payments import PaymentService, PaymentStatus
 from hotel_booking.reservations.domain import DateRange, Guest, Reservation
 from hotel_booking.rooms import Room
+
+# What a booking takes from the guest's account, per night, in euros. The deposit is not given back
+# when a guest cancels: that is the hotel's rule (docs/adr-007-two-phase-commit.md).
+DEPOSIT_PER_NIGHT = Decimal(120)
 
 
 class ReservationStore(Protocol):
@@ -58,10 +63,11 @@ class BookingService:
         time.sleep(self.slow_step_seconds)  # 0 normally; the race demo makes this step slow
 
         reservation = Reservation(self.store.next_reservation_id(), guest, room, stay)
-        nights = (stay.check_out - stay.check_in).days
-        amount = deposit_amount(room.nightly_price * nights)
-        if self.payments.take_deposit(reservation.id, amount) is PaymentStatus.DECLINED:
-            return BookingResult("PaymentDeclined")
+        paid = self.payments.take_deposit(reservation.id, guest.email, DEPOSIT_PER_NIGHT * stay.nights())
+        if paid == PaymentStatus.DECLINED:
+            return BookingResult("DepositDeclined")
+        if paid == PaymentStatus.UNAVAILABLE:
+            return BookingResult("PaymentsUnavailable")
         try:
             self.store.save(reservation)
         except OverlapRejected:

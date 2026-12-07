@@ -1,7 +1,7 @@
-openapi: 3.1.0
+﻿openapi: 3.1.0
 info:
   title: Hotel booking API
-  version: 1.4.0
+  version: 1.5.0
   description: Search free rooms, book a room, cancel a reservation and read the search counters.
 servers:
   - url: http://localhost:5080
@@ -78,13 +78,16 @@ paths:
           description: InvalidRequest when the body is not JSON (or not sent as application/json) or a field is missing, empty or not text; InvalidDates when a date is not a date such as 2026-11-12 or checkOut is not after checkIn; UnknownRoom when the hotel has no such room.
         "402":
           $ref: "#/components/responses/Problem"
-          description: PaymentDeclined when the deposit was declined; nothing was booked.
+          description: DepositDeclined when the guest's account cannot pay the deposit, 120 EUR a night. Nothing is booked and nothing is taken.
         "409":
           $ref: "#/components/responses/Problem"
           description: Unavailable when the room is booked for at least one night of the stay.
         "422":
           $ref: "#/components/responses/Problem"
           description: IdempotencyKeyReused when this Idempotency-Key was already used for a different request.
+        "503":
+          $ref: "#/components/responses/Problem"
+          description: NotBooked when the payments database did not answer, or the two databases could not both promise to commit. Nothing is booked and nothing is taken; the same request can be sent again.
   /reservations/{id}:
     get:
       operationId: getReservation
@@ -212,8 +215,8 @@ components:
       properties:
         title:
           type: string
-          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, PaymentDeclined, IdempotencyKeyReused]
-          description: The error's name. Clients compare this value; detail is for people.
+          enum: [Unavailable, InvalidDates, UnknownRoom, InvalidRequest, NotFound, DepositDeclined, NotBooked, IdempotencyKeyReused]
+          description: "The error's name. Clients compare this value; detail is for people. New titles can be added in a later version, so treat a title you do not know as a generic error for its status code."
         status: { type: integer }
         detail: { type: string }
   responses:

@@ -1,4 +1,4 @@
--- The hotel booking app's tables. PostgreSQL runs this file once, when the database is first created.
+﻿-- The hotel booking app's tables. PostgreSQL runs this file once, when the database is first created.
 -- Rooms owns the rooms table and Reservations owns the reservations table, so there is no foreign key
 -- between them: each module keeps its own data (L03).
 
@@ -47,3 +47,12 @@ CREATE TABLE idempotency_keys (
 -- P12 Step 1: the replica's place in the primary's memory. The primary keeps every change the
 -- replica has not received yet, so a replica that was stopped for a while can catch up again.
 SELECT pg_create_physical_replication_slot('replica');
+
+-- P12b Step 1: the coordinator's log. One row per booking that changed both databases, written in its
+-- own transaction before either database is told to finish. "commit" means: finish both.
+-- No row means nobody was ever told to commit, so undoing both is safe.
+CREATE TABLE decisions (
+    reservation_id text        PRIMARY KEY,
+    decision       text        NOT NULL CHECK (decision IN ('commit', 'abort')),
+    decided_at     timestamptz NOT NULL DEFAULT now()
+);

@@ -1,4 +1,4 @@
-"""Tests for the booking service: the 8 P04 tests, unchanged after the P06 move into modules.
+﻿"""Tests for the booking service.
 
 Run them from the hotel-booking folder:  python -m unittest -v
 """
@@ -8,7 +8,8 @@ from decimal import Decimal
 
 from hotel_booking.notifications import Confirmation
 from hotel_booking.notifications.internal import SmsNotificationSender
-from hotel_booking.payments import PaymentStatus, deposit_amount
+from hotel_booking.payments import PaymentStatus
+from hotel_booking.payments.internal import InMemoryPaymentService, STARTING_BALANCES
 from hotel_booking.reservations import BookingService, DateRange, Guest, OverlapRejected, Reservation
 from hotel_booking.reservations.internal import InMemoryReservationStore
 from hotel_booking.rooms import Room
@@ -18,6 +19,7 @@ R8 = Room("R8", "Deluxe", Decimal("150.00"))
 MAYA = Guest("Maya", "maya@example.com")
 OMAR = Guest("Omar", "omar@example.com")
 NORA = Guest("Nora", "nora@example.com")
+
 
 def nov(check_in: int, check_out: int) -> DateRange:
     return DateRange(date(2026, 11, check_in), date(2026, 11, check_out))
@@ -36,23 +38,28 @@ class FakeNotificationSender:
         self.sent.append(confirmation.reservation_id)
 
 
-class FakePaymentService:
-    """A stand-in for Payments: remembers the deposits, or declines them on purpose."""
+class DecliningPaymentService:
+    """Always declines the deposit."""
 
-    def __init__(self, decline: bool = False) -> None:
-        self.decline = decline
-        self.calls: list[tuple[str, Decimal]] = []
+    def take_deposit(self, reservation_id: str, guest_email: str, amount: Decimal) -> PaymentStatus:
+        return PaymentStatus.DECLINED
 
-    def take_deposit(self, reservation_id: str, amount: Decimal) -> PaymentStatus:
-        self.calls.append((reservation_id, amount))
-        return PaymentStatus.DECLINED if self.decline else PaymentStatus.PAID
+
+class UnavailablePaymentService:
+    """Pretends the payments database did not answer."""
+
+    def take_deposit(self, reservation_id: str, guest_email: str, amount: Decimal) -> PaymentStatus:
+        return PaymentStatus.UNAVAILABLE
 
 
 def new_service(failing_sender: bool = False, declining_payment: bool = False):
     """The only place that builds the service: it takes any sender and any payment service."""
     store = InMemoryReservationStore()
     sender = FakeNotificationSender(failing_sender)
-    payments = FakePaymentService(declining_payment)
+    if declining_payment:
+        payments = DecliningPaymentService()
+    else:
+        payments = InMemoryPaymentService(STARTING_BALANCES)
     return BookingService([R7, R8], store, sender, payments), store, sender, payments
 
 
@@ -99,14 +106,14 @@ class BookingServiceTests(unittest.TestCase):
 
     def test_sms_confirmations_need_no_change_to_booking_service(self):
         sms = SmsNotificationSender()
-        service = BookingService([R7, R8], InMemoryReservationStore(), sms, FakePaymentService())
+        service = BookingService([R7, R8], InMemoryReservationStore(), sms, InMemoryPaymentService(STARTING_BALANCES))
         service.reserve(MAYA, R7, nov(12, 14))
         self.assertEqual(1, sms.sent)
 
-    def test_r7_12_14_takes_a_60_deposit(self):
+    def test_r7_12_14_takes_a_240_deposit(self):
         service, _, _, payments = new_service()
         service.reserve(MAYA, R7, nov(12, 14))
-        self.assertEqual([("R101", Decimal("60.00"))], payments.calls)
+        self.assertEqual({"R101": Decimal(240)}, payments.taken)
 
     def test_store_refuses_a_second_overlapping_reservation(self):
         store = InMemoryReservationStore()
@@ -117,18 +124,24 @@ class BookingServiceTests(unittest.TestCase):
 
     def test_a_declined_deposit_saves_nothing_and_keeps_the_room_free(self):
         service, store, sender, payments = new_service(declining_payment=True)
-        self.assertEqual("PaymentDeclined", str(service.reserve(MAYA, R7, nov(12, 14))))
-        self.assertEqual([("R101", Decimal("60.00"))], payments.calls)
+        self.assertEqual("DepositDeclined", str(service.reserve(MAYA, R7, nov(12, 14))))
         self.assertEqual(0, store.count())
         self.assertEqual([], sender.sent)
         self.assertIn(R7, service.find_free_rooms(nov(12, 14)))
 
+    def test_an_unavailable_payments_database_books_nothing(self):
+        store = InMemoryReservationStore()
+        sender = FakeNotificationSender()
+        service = BookingService([R7, R8], store, sender, UnavailablePaymentService())
+        self.assertEqual("PaymentsUnavailable", str(service.reserve(MAYA, R7, nov(12, 14))))
+        self.assertEqual(0, store.count())
+        self.assertEqual([], sender.sent)
 
-class DepositAmountTests(unittest.TestCase):
-    def test_30_percent_is_rounded_half_up_to_cents(self):
-        self.assertEqual(Decimal("60.00"), deposit_amount(Decimal("200.00")))
-        self.assertEqual(Decimal("3.02"), deposit_amount(Decimal("10.05")))
-        self.assertEqual(Decimal("0.00"), deposit_amount(Decimal("0.01")))
+
+class DateRangeTests(unittest.TestCase):
+    def test_nights_counts_the_nights_of_the_stay(self):
+        self.assertEqual(2, nov(12, 14).nights())
+        self.assertEqual(1, nov(12, 13).nights())
 
 
 if __name__ == "__main__":

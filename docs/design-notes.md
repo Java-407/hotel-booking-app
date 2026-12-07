@@ -158,25 +158,24 @@ changed back, all green.
 
 ## Where the rule lives
 - Rooms owns nightly_price (100.00 for R7 Standard, 150.00 for R8 Deluxe).
-- Payments owns DEPOSIT_RATE = 0.30 and deposit_amount(stay_price), rounded to cents with
-  ROUND_HALF_UP. BookingService only multiplies the price by the number of nights and asks
-  Payments; the 30% rule is not repeated in Reservations.
+- P12b: BookingService takes a fixed deposit of 120 EUR per night (`DEPOSIT_PER_NIGHT * stay.nights()`).
+  Payments owns the account balance and the `take_deposit(reservation_id, guest_email, amount)` contract;
+  the "how much" rule stays in Reservations, the "can this account pay" rule stays in Payments.
 
 ## Order in reserve()
-Dates → overlap → build Reservation → take deposit → save → confirmation. A Declined answer
-returns BookingResult("PaymentDeclined") before store.save(): nothing is saved, no message is
-sent, and the room remains bookable. The API maps it to 402 with the same title.
+Dates -> overlap -> build Reservation -> take deposit -> save -> confirmation. A Declined answer
+returns BookingResult("DepositDeclined") before store.save(): nothing is saved, no message is
+sent, and the room remains bookable. The API maps it to 402 with the same title. An unavailable
+payments database returns `PaymentsUnavailable` (503).
 
 ## Proof
-- `python -m unittest -v` → Ran 16 tests ... OK (R7 12–14 Nov takes 60.00; a declined deposit
-  saves and sends nothing; rounding and 402 are covered).
-- `lint-imports` → Contracts: 3 kept, 0 broken; `--demo` still prints the same nine lines and
-  `--race` still ends with "Double booking!".
+- `python -m unittest -v` -> 36 tests OK (R7 12-14 Nov takes 240.00; a declined deposit saves and
+  sends nothing; 402/503 and the 2PC coordinator are covered).
+- `lint-imports` -> Contracts: 3 kept, 0 broken; `--demo` and `--race` still run.
 
 ## Limitation
-The race is not fixed: check and save are still two separate steps (P09). Until P09 and the P17
-saga, a guest could be charged and still lose the room to another booking; refunds/compensation
-belong to that saga, not to this step.
+The race on room overlap is fixed by P09's DB constraint, but the deposit is not refunded on cancel
+(the hotel's rule, ADR-007). Cross-system refunds/compensation belong to a saga, not to this step.
 
 # P08 design notes
 
@@ -233,3 +232,11 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 - (Step 4) Implemented `ReadYourWrites` (`hotel-wrote-at` cookie for `HOTEL_READ_YOUR_WRITES_SECONDS=5`) on `201`/`204`, routed `GET /reservations/{id}` and cache-miss searches through `own_writes.choose(request)`, updated `docs/openapi.yaml` to `1.4.0`, and brought checks to 31 tests OK + 3 contracts kept.
 - (Step 5) Verified stopping the async replica falls back reads to primary and leaves writes fast (`21.5 ms`), whereas `synchronous_commit = 'remote_apply'` blocks `COMMIT` on `SyncRep` (`10.007 s` client timeout, booking saved silently once replica restarts); recorded in `docs/replica-lag.md`.
 - (Step 6) Documented read routing, the 5 s window, the 30 s Redis cache interaction, lost-primary risk, and rejected alternatives in `docs/adr-006-read-replica.md`.
+# P12b design notes
+
+- (Step 1) Added `payments` PostgreSQL (port 5434, `max_prepared_transactions=10`) in `docker-compose.yml`, set `max_prepared_transactions=10` on `db` and `replica` (replica must allow at least as many as primary or replay stops), added `db/payments.sql` (accounts + payments; burst guest accounts included) and `decisions` table in `db/init.sql`. Docker was not available in this session, so the required recreate/verification commands are left as `TODO(run this)` in `docs/two-databases.md`.
+- (Step 2) Deposit is 120 EUR per night (`DateRange.nights()`), taken before the reservation is saved. `DepositDeclined` (402) when balance is missing/low, `PaymentsUnavailable` (503) when payments DB is unreachable (SQLSTATE class 08/57 or no SQLSTATE); no booking and no money taken in either case.
+- (Step 3) `PostgresPaymentService.take_deposit` updates the account and inserts a payment row on the request's payments session; it records `taken_for` so the unit of work knows two databases changed. Reads use a stub that fails if called.
+- (Step 4) `hotel_booking/api_commit.py` implements `TwoPhaseCommit`: PREPARE both, write `decisions` row in its own transaction, then COMMIT PREPARED both. A PREPARE "no" aborts (ROLLBACK PREPARED all asked, including the one that said no). Decision-not-written leaves both prepared (never rolled back). Failed COMMIT PREPARED is reported and left for manual finish (never rolled back).
+- (Step 5) `main.py` unit_of_work opens hotel+payments sessions; on 2xx with a deposit it runs 2PC and returns 503 `NotBooked` on abort. `HOTEL_CRASH_BETWEEN_PHASES=1` exits after the decision is written and before phase two. After PREPARE the sessions are invalidated so SQLAlchemy does not issue a plain ROLLBACK. Live crash/stuck-promise run is `TODO(run this)` in `docs/two-databases.md` (Docker unavailable).
+- (Step 6) OpenAPI 1.5.0 documents 402 `DepositDeclined` and 503 `NotBooked`; Problem title enum lists new titles and notes unknown titles should be treated as generic for their status code.
