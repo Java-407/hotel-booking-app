@@ -14,6 +14,8 @@ CREATE TABLE rooms (
 -- Reservation ids (R101, R102 ...) come from this sequence, so two app instances never pick the same id.
 CREATE SEQUENCE reservation_ids START 101;
 
+CREATE SEQUENCE reservation_ids START 101;
+
 CREATE TABLE reservations (
     id          text PRIMARY KEY,   -- R101, R102 ...: a second R101 is refused
     guest_name  text NOT NULL,
