@@ -1,6 +1,6 @@
 ﻿# ADR-007: commit a booking and its deposit together with two-phase commit
 
-- Status: Accepted (P12b)
+- Status: Superseded by ADR-008
 - Date: 2026-12-07
 
 ## Context

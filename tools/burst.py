@@ -3,12 +3,10 @@
     python tools/burst.py
 
 Every booking is for a different room and night - R7 and R8, one night each,
-1 to 15 December - so all 30 are legal under P09's exclusion constraint and
-nothing is refused by the booking rule. Whatever is refused here was refused
-by the notification queue, which is the thing being measured.
-
-Start the app with HOTEL_EMAIL_SECONDS=1 first, so the confirmation sender
-is as slow as a real mail server.
+1 to 15 December - so all 30 are legal under P09's exclusion constraint.
+P12c: there is no notification queue to measure any more. Each booking writes
+its note to the outbox in the same commit; the relay and the email service send
+the emails afterwards, and GET /stats keeps its four notification counters at 0.
 """
 from __future__ import annotations
 

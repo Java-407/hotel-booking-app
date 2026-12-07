@@ -243,3 +243,10 @@ Booking never reads the cache: `POST /reservations` and `DELETE /reservations/{i
 
 # P12c design notes
 
+- (Step 1) The lost-email run is in `docs/outbox-trace.md`: with `HOTEL_EMAIL_SECONDS=10`, `POST /reservations` answered 201, `/stats` showed one accepted and none completed, and killing the app lost the email; after a restart nothing recorded that it was owed.
+- (Step 2) Added the `outbox` and `emails` tables, `OutboxNotificationSender`, `relay_one`/`OutboxRelay`, `RedisStreamBroker` on the second Redis (port 6380, `appendfsync always`) and `EmailService`; the relay publishes before marking, the email service records a note id before sending, and `HOTEL_CRASH_BEFORE_MARK` shows a duplicate delivery still making one email (`docs/outbox-trace.md`).
+- (Step 3) Added Pending (which holds the room), `FrontDesk`, `hold`/`confirm`/`release`, the card company (`c-R<n>` charge, `r-R<n>` refund), `saga_runs` and `BookingSaga`; the two-phase commit coordinator and `test_commit.py` are deleted. Live bookings and their runs are in `docs/saga-trace.md`.
+- (Step 4) Added recovery at start and `HOTEL_CRASH_AFTER_CHARGE`; R103 landed `stuck` with the refund refused, R104 compensated, and the in-tray lists only R103 (`docs/saga-trace.md`).
+- (Step 5) Added `special_request`, `version` and `clashes`; `compare`/`advance` decide SAME/OLDER/NEWER/CLASH counter by counter, and the tablet's offline edit is kept instead of overwritten (`docs/clash-report.md`).
+- (Step 6) Chose the saga/outbox/vector split in ADR-008; if the hotel could keep its own money, the booking and its deposit would move back inside one database, since the exclusion constraint and an ordinary transaction then give the same guarantees for less machinery.
+

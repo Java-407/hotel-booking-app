@@ -6,16 +6,25 @@ the same reader asks again from the start - which is what saves an email whose r
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Callable
 
 from redis import Redis
 from redis.exceptions import ResponseError
 
-from hotel_booking.notifications.outbox import Delivery, Note
+from hotel_booking.notifications.outbox import Note
 
 STREAM = "notes"
 GROUP = "email"     # one group per kind of reader; today the email service is the only one
 CONSUMER = "hotel"  # a fixed name: after a restart this reader is handed back what it never acknowledged
+
+
+@dataclass(frozen=True)
+class Delivery:
+    """One note as the broker handed it over. entry_id is the broker's id for this copy: a note
+    published twice is two entries carrying the same note id."""
+    entry_id: str
+    note: Note
 
 
 class RedisStreamBroker:
@@ -41,7 +50,7 @@ class RedisStreamBroker:
 
     def read(self) -> list[Delivery]:
         # This reader's own unacknowledged notes first (id 0), then new ones (">"). No BLOCK: the
-        # email service asks again every 200 ms, which every course language can do the same way.
+        # email service asks again every 200 ms.
         for start in ("0", ">"):
             answer = self._redis.xreadgroup(GROUP, CONSUMER, {STREAM: start}, count=10)
             deliveries = [Delivery(entry_id, Note(int(fields["note"]), fields["event"], fields["reservation"],

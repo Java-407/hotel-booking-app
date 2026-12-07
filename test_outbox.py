@@ -4,15 +4,9 @@ from __future__ import annotations
 import unittest
 
 from hotel_booking.notifications import Confirmation
-from hotel_booking.notifications.outbox import (
-    CONFIRMED_EVENT,
-    Delivery,
-    Note,
-    Outbox,
-    Publisher,
-    handle,
-    relay_one,
-)
+from hotel_booking.notifications.broker import Delivery
+from hotel_booking.notifications.email_service import handle
+from hotel_booking.notifications.outbox import CONFIRMED_EVENT, Note, relay_one
 
 
 class Crash(Exception):
